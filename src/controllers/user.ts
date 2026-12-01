@@ -2,13 +2,12 @@ import { FastifyReply, FastifyRequest } from "fastify";
 import { prismaClient } from "../prisma";
 import { Users } from "../type-object/user-type";
 import * as bcrypt from "bcrypt";
+import { randomInt } from "crypto";
 
 const SALT = process.env.SALT;
 
 const sendGrid = require("@sendgrid/mail");
-sendGrid.setApiKey(
-  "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"
-);
+sendGrid.setApiKey(process.env.SENDGRID_API_KEY);
 
 export const sendConfirmationEmail = function ({ toUser, hash }) {
   const message = {
@@ -41,7 +40,8 @@ export const Register = async (
   } else {
     await prismaClient.user.create({
       data: {
-        ...user,
+        name: user.name,
+        mobile: user.mobile,
         password: hashedPassword,
         email: user.email.toLowerCase(),
       },
@@ -59,14 +59,14 @@ export const Login = async (request: FastifyRequest, reply: FastifyReply) => {
   });
 
   if (!User) {
-    reply.send("user not found");
+    return reply.send("user not found");
   }
   const checkPassword = await bcrypt.compare(user.password, User.password);
   if (!checkPassword) {
-    reply.send("password incorrect");
+    return reply.send("password incorrect");
   }
   if (!User.isActive) {
-    reply.send("user is not active");
+    return reply.send("user is not active");
   }
   const token = await reply.jwtSign(
     {
@@ -109,7 +109,7 @@ export const sendMail = async (req, res) => {
     });
 
     if (userData) {
-      let otp = Math.floor(1000 + Math.random() * 9000);
+      let otp = randomInt(100000, 1000000);
       const messageData = {
         to: user.email,
         from: "thegarage-backend <r.almatrafi@thegarage.sa>",
@@ -118,7 +118,7 @@ export const sendMail = async (req, res) => {
         html: `<h1>${otp}</h1>`,
       };
 
-      const updateData = await prismaClient.user.update({
+      await prismaClient.user.update({
         where: {
           email: user.email,
         },
@@ -127,8 +127,8 @@ export const sendMail = async (req, res) => {
         },
       });
       await sendGrid.send(messageData);
-      await res.send(updateData);
     }
+    await res.send({ message: "If the email exists, an OTP was sent" });
   } catch (error) {
     res.status(400).send(error);
   }
@@ -144,15 +144,8 @@ export const verifyOTP = async (req, res) => {
       },
     });
 
-    if (user.otp == otp) {
-      const updateData = await prismaClient.user.update({
-        where: {
-          email: email,
-        },
-        data: { otp: 0 },
-      });
-
-      await res.send(updateData);
+    if (user && user.otp !== 0 && user.otp === Number(otp)) {
+      await res.send({ otp: "otp correct" });
     } else {
       res.send({ otp: "otp not correct" });
     }
@@ -163,47 +156,52 @@ export const verifyOTP = async (req, res) => {
 
 export const resetPassword = async (req, res) => {
   try {
-    const id = req.params.id;
-    const { password } = req.body;
+    const { email, otp, password } = req.body;
+    const user = await prismaClient.user.findUnique({ where: { email } });
+    if (!user || user.otp === 0 || user.otp !== Number(otp)) {
+      return res.code(400).send({ otp: "otp not correct" });
+    }
 
     const newPassword = await bcrypt.hash(password, 10);
 
-    const updateDATA = await prismaClient.user.update({
+    await prismaClient.user.update({
       where: {
-        id: id,
+        id: user.id,
       },
       data: {
         password: newPassword,
+        otp: 0,
       },
     });
 
-    res.send(updateDATA);
+    res.send({ message: "Password reset" });
   } catch (err) {
     res.send({ err });
   }
 };
 
 export const getUser = async (request: FastifyRequest, reply: FastifyReply) => {
-  const name = request.headers.name;
-  const user = await prismaClient.user.findMany();
-
-  return user;
+  if ((request.user as { role?: string }).role !== "admin") {
+    return reply.code(403).send("Not authorized");
+  }
+  return prismaClient.user.findMany({
+    select: { id: true, name: true, email: true, mobile: true, isActive: true, role: true, registeredAt: true },
+  });
 };
 export const editProfile = async (
   request: FastifyRequest,
   reply: FastifyReply
 ) => {
   const user = request.body as Users;
-  const { id } = request.params as Users;
-  const User = await prismaClient.user.findUnique({
-    where: { id: id },
-  });
+  const { id } = request.user as { id: string };
 
   return await prismaClient.user.update({
-    where: { id: User.id },
+    where: { id },
     data: {
-      ...user,
+      name: user.name,
+      mobile: user.mobile,
     },
+    select: { id: true, name: true, email: true, mobile: true },
   });
 };
 export const editPassword = async (
@@ -211,17 +209,21 @@ export const editPassword = async (
   reply: FastifyReply
 ) => {
   const user = request.body as Users;
-  const { id } = request.params as Users;
+  const { id } = request.user as { id: string };
   const User = await prismaClient.user.findUnique({
     where: { id: id },
   });
 
   const checkPassword = await bcrypt.compare(user.oldPassword, User.password);
+  if (!checkPassword) {
+    return reply.code(400).send("password incorrect");
+  }
   const hashedPassword = await bcrypt.hash(user.password, Number(SALT));
-  return await prismaClient.user.update({
+  await prismaClient.user.update({
     where: { id: User.id },
     data: {
-      password: checkPassword ? hashedPassword : null,
+      password: hashedPassword,
     },
   });
+  return { message: "Password changed" };
 };

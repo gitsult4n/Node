@@ -33,7 +33,7 @@ export default async (server: FastifyInstance) => {
   });
   server.route({
     method: "PUT",
-    url: "/editProfile/:id",
+    url: "/editProfile",
     schema: {
       summary: "Edit user profile",
       tags: ["user"],
@@ -43,11 +43,12 @@ export default async (server: FastifyInstance) => {
         name: Type.Optional(Type.String()),
       },
     },
+    onRequest: authentication.authenticate,
     handler: controller.editProfile,
   });
   server.route({
     method: "PUT",
-    url: "/editPassword/:id",
+    url: "/editPassword",
     schema: {
       summary: "Edit user password",
       tags: ["user"],
@@ -56,6 +57,7 @@ export default async (server: FastifyInstance) => {
         oldPassword: Type.Optional(Type.String()),
       },
     },
+    onRequest: authentication.authenticate,
 
     handler: controller.editPassword,
   });
@@ -111,11 +113,13 @@ export default async (server: FastifyInstance) => {
 
   server.route({
     method: "PUT",
-    url: "/resetPassword/:id",
+    url: "/resetPassword",
     schema: {
       summary: "resetPassword",
       tags: ["user"],
       body: Type.Object({
+        email: Type.String(),
+        otp: Type.String(),
         password: Type.String(),
       }),
     },
